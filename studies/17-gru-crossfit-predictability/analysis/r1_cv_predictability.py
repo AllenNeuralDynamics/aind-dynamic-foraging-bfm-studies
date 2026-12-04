@@ -119,7 +119,7 @@ def main() -> None:
         f"| sessions with a role | {roles['n_sessions']:,} (fit {roles['roles']['fit']:,}, score {roles['roles']['score']:,}) |",
         f"| models scored | {n_models} (3-way: {sum(m['way'] == '3way' for m in models.values())}, "
         f"2-way: {sum(m['way'] == '2way' for m in models.values())}); hidden size 256 |",
-        "| checkpoint | `best_eval`, scored at its own session λ (Supplementary S2) |",
+        "| checkpoint | `best_eval`, scored at its own session λ (Supp. 2) |",
         "| passes | A: tune on fit sessions, score on score sessions; B: swapped. Each session is scored once |",
         "| estimand | held-out likelihood, trial-pooled: `exp(Σ log p / n)` over scored trials, L/R on engaged trials; "
         "per fold, both passes pooled |",

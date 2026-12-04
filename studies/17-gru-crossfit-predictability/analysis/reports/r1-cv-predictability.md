@@ -37,7 +37,7 @@ claims:
 prose_reviewed:
   date: '2026-11-15'
   blocks:
-    methods: e5832eacf87e8765f8b83721f84f9d9fd933501683266e1dce9607c8199c6e46
+    methods: 0acb78dd4d8aee1d1b4ff6980ffd19993e398475244c764b7887870dda34d9e8
     result-1: c0619a0488fbef156c5d24657b7f29b367142fe3e348dee00fa1c5d8b8a7265f
     result-2: 3990b6b32be57817d4adb989707a9346c6ff29045c6bf7d4796b90220d4a72ec
     result-3: c74a9716166007f6f3ed357cc5e9047a55629fd61003d99672ac95fffe79b5bf
@@ -80,7 +80,7 @@ that split could reflect which mice happened to be in it.
 | folds | test 149, pool 1–4: 154, 154, 153, 153 mice |
 | sessions with a role | 22,478 (fit 11,437, score 11,041) |
 | models scored | 32 (3-way: 27, 2-way: 5); hidden size 256 |
-| checkpoint | `best_eval`, scored at its own session λ (Supplementary S2) |
+| checkpoint | `best_eval`, scored at its own session λ (Supp. 2) |
 | passes | A: tune on fit sessions, score on score sessions; B: swapped. Each session is scored once |
 | estimand | held-out likelihood, trial-pooled: `exp(Σ log p / n)` over scored trials, L/R on engaged trials; per fold, both passes pooled |
 | uncertainty | mean ± SEM over the 5 folds (n = folds; one model per fold and D, seed 0) |
