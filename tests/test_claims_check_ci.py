@@ -84,13 +84,8 @@ class TargetsAndRounds(Repo):
     def test_no_targets_prints_nothing(self):
         import contextlib, io
         buf = io.StringIO()
-        old = ci.REPO
-        try:
-            ci.REPO = self.root
-            with contextlib.redirect_stdout(buf):
-                ci.main(["targets", "--base", "main"])
-        finally:
-            ci.REPO = old
+        with contextlib.redirect_stdout(buf):
+            ci.main(["--root", str(self.root), "targets", "--base", "main"])
         self.assertEqual(buf.getvalue(), "")
 
     def test_rounds_count_records_this_pr_added(self):
@@ -135,6 +130,27 @@ class InputsAndComment(Repo):
         bad = json.loads(RESPONSE.split("```json\n")[1].split("\n```")[0])
         bad["stale_sentences"][0]["severity"] = "Critical"
         self.assertIn("unknown severity 'Critical'", ci.validate(REPORT, json.dumps(bad), self.root))
+        failed = json.loads(RESPONSE.split("```json\n")[1].split("\n```")[0])
+        failed["claims"][0]["verdict"] = "contradicted"             # a failure must carry a severity
+        failed["producer_traces"][0]["matches"] = "false"
+        got = ci.validate(REPORT, json.dumps(failed), self.root)
+        self.assertIn("claim F1: C1 contradicted without a severity", got)
+        self.assertIn("claim F1: C0 trace matches=false without a severity", got)
+
+    def test_inputs_keep_any_existing_file_type(self):
+        (self.root / STUDY / "Makefile").write_text("all:\n")
+        (self.root / STUDY / "analysis/frozen.npz").write_bytes(b"x")
+        resp = f'{{"claims": []}}\nSee {STUDY}/Makefile and analysis/frozen.npz; e.g. not a file.'
+        got = ci.inputs(REPORT, resp, root=self.root)
+        self.assertIn(f"{STUDY}/Makefile", got)
+        self.assertIn(f"{STUDY}/analysis/frozen.npz", got)
+
+    def test_json_pointer_keeps_empty_tokens(self):
+        doc = {"a": {"": 1, "b": 2}, "": 3}
+        self.assertEqual(ci.resolve(doc, ""), doc)
+        self.assertEqual(ci.resolve(doc, "/"), 3)
+        self.assertEqual(ci.resolve(doc, "/a/"), 1)
+        self.assertEqual(ci.resolve(doc, "/a/b"), 2)
 
     def test_scorecard_lights_and_badges(self):
         md = ci.comment(REPORT, RESPONSE, "rec.md")

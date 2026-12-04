@@ -67,11 +67,19 @@ jobs:
           echo "::error::claims check runs only on pull requests from branches of this repository"
           exit 1
 
+      # Two checkouts: the PR branch (the reports and the record go here) and main (the helpers,
+      # so a PR branched before this Action existed can still be checked). Neither keeps a token.
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.pr.outputs.head }}
+          path: pr
           fetch-depth: 0
-          persist-credentials: false    # no token on disk while the reviewer runs
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: tools
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -85,7 +93,7 @@ jobs:
       - name: Reports that need a run
         id: targets
         run: |
-          python scripts/claims_check_ci.py targets --base "origin/${{ steps.pr.outputs.base }}" > "$RUNNER_TEMP/targets.txt"
+          python tools/scripts/claims_check_ci.py --root pr targets --base "origin/${{ steps.pr.outputs.base }}" > "$RUNNER_TEMP/targets.txt"
           cat "$RUNNER_TEMP/targets.txt"
           if [ -s "$RUNNER_TEMP/targets.txt" ]; then
             echo "any=true" >> "$GITHUB_OUTPUT"
@@ -118,13 +126,13 @@ jobs:
           : > "$RUNNER_TEMP/jobs.txt"
           while read -r report; do
             k=$((k + 1))
-            if ! n=$(python scripts/claims_check_ci.py rounds --base "$BASE" --report "$report"); then
+            if ! n=$(python tools/scripts/claims_check_ci.py --root pr rounds --base "$BASE" --report "$report"); then
               gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "Claims check: \`$report\` already has $n records in this PR (limit 3). Not run; the first author decides how to proceed."
               continue
             fi
             out="$RUNNER_TEMP/cc$k"
             mkdir -p "$out" && cp "$RUNNER_TEMP/rubric.md" "$out/rubric.md"
-            python scripts/claims_check_ci.py prepare --base "$BASE" --report "$report" --out "$out" \
+            python tools/scripts/claims_check_ci.py --root pr prepare --base "$BASE" --report "$report" --out "$out" \
               --rubric "$out/rubric.md" --rubric-version "$RUBRIC_VERSION"
             echo "$out $report" >> "$RUNNER_TEMP/jobs.txt"
           done < "$RUNNER_TEMP/targets.txt"
@@ -139,7 +147,7 @@ jobs:
             (cd "$out" && claude -p "$(cat "$out/brief.txt")" --model "$MODEL" --effort high \
                --permission-mode dontAsk \
                --allowedTools "Read(/$out/**)" "Glob(/$out/**)" "Grep(/$out/**)" "Edit(/$out/response.md)" \
-               --disallowedTools Bash WebFetch WebSearch Task) | tee "$out/reply.txt"
+               --disallowedTools Bash WebFetch WebSearch Task < /dev/null) | tee "$out/reply.txt"
           done < "$RUNNER_TEMP/jobs.txt"
 
       - name: Mint a token that can push the record (bfm-atlas-redeploy app)
@@ -162,28 +170,28 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          git config user.name "bfm-claims-check[bot]"
-          git config user.email "claims-check@users.noreply.github.com"
+          git -C pr config user.name "bfm-claims-check[bot]"
+          git -C pr config user.email "claims-check@users.noreply.github.com"
           : > "$RUNNER_TEMP/done.txt"
           while read -r out report; do
             test -s "$out/response.md" || { echo "::error::the reviewer wrote no response for $report"; exit 1; }
-            python scripts/claims_check_ci.py validate --report "$report" --response "$out/response.md"
-            python scripts/claims_check_ci.py inputs --report "$report" --response "$out/response.md" \
+            python tools/scripts/claims_check_ci.py --root pr validate --report "$report" --response "$out/response.md"
+            python tools/scripts/claims_check_ci.py --root pr inputs --report "$report" --response "$out/response.md" \
               --pinned "$out/pinned" --out "$out/inputs.txt"
             printf 'Not answered yet. The author answers each finding here: Fixed, Deferred or Won'"'"'t fix, with a reason.\n' > "$out/answers.md"
-            record=$(python studies/util/claims_check.py --report "$report" --inputs "$out/inputs.txt" \
+            record=$(python tools/studies/util/claims_check.py --root pr --report "$report" --inputs "$out/inputs.txt" \
               --rubric-version "$RUBRIC_VERSION" --model "$MODEL, effort high" \
               --prompt "$out/brief.txt" --response "$out/response.md" --responses "$out/answers.md")
-            record=${record#"$PWD/"}
-            git add "$record"
-            git commit -q -m "docs(claims-check): record for ${report#studies/} (Claims check Action)" \
+            record=${record#"$PWD/pr/"}
+            git -C pr add "$record"
+            git -C pr commit -q -m "docs(claims-check): record for ${report#studies/} (Claims check Action)" \
               -m "Rubric $RUBRIC_VERSION, model $MODEL. Run: $RUN_URL"
-            python scripts/claims_check_ci.py comment --report "$report" --response "$out/response.md" \
+            python tools/scripts/claims_check_ci.py --root pr comment --report "$report" --response "$out/response.md" \
               --record "$record" --run-url "$RUN_URL" > "$out/comment.md"
             echo "$out" >> "$RUNNER_TEMP/done.txt"
           done < "$RUNNER_TEMP/jobs.txt"
           if [ -s "$RUNNER_TEMP/done.txt" ]; then
-            git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${HEAD}"
+            git -C pr push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${HEAD}"
             while read -r out; do
               gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file "$out/comment.md"
               cat "$out/comment.md" >> "$GITHUB_STEP_SUMMARY"

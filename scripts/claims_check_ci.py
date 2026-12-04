@@ -67,7 +67,8 @@ def frontmatter(text: str | None) -> dict:
 
 
 def resolve(doc, pointer: str):
-    for k in pointer.strip("/").split("/") if pointer.strip("/") else []:
+    """RFC 6901: "" is the whole document; empty tokens ("/a/") are valid keys."""
+    for k in pointer.split("/")[1:]:
         k = k.replace("~1", "/").replace("~0", "~")
         doc = doc[int(k)] if isinstance(doc, list) else doc[k]
     return doc
@@ -189,6 +190,14 @@ def validate(report: str, response: str, root: Path = REPO) -> list[str]:
     c0 = {str(t.get("claim")) for t in resp.get("producer_traces") or [] if isinstance(t, dict)}
     problems += [f"claim {i} has no C1 verdict" for i in ids if i not in c1]
     problems += [f"claim {i} has no C0 producer trace" for i in ids if i not in c0]
+    for c in claims:
+        if not isinstance(c, dict) or c.get("severity") is not None:
+            continue
+        if c.get("item", "C1") != "C1" or c.get("verdict") != "supported":
+            problems.append(f"claim {c.get('id')}: {c.get('item', 'C1')} {c.get('verdict')} without a severity")
+    for t in resp.get("producer_traces") or []:
+        if isinstance(t, dict) and str(t.get("matches")).lower() != "true" and t.get("severity") is None:
+            problems.append(f"claim {t.get('claim')}: C0 trace matches={t.get('matches')} without a severity")
     for e in entries(resp):
         if e.get("severity") not in (*SEVERITIES, None):
             problems.append(f"unknown severity {e.get('severity')!r}")
@@ -198,7 +207,8 @@ def validate(report: str, response: str, root: Path = REPO) -> list[str]:
 
 
 # -- record inputs --------------------------------------------------------------------------------
-PATHLIKE = re.compile(r"/?[\w./-]+\.(?:json|csv|svg|md|py|ya?ml|txt|tsv)\b")
+# Any path-like token (with a slash, or a file name with an extension); only existing files count.
+PATHLIKE = re.compile(r"/?[\w.-]+(?:/[\w.-]+)+|\b[\w-]+\.[A-Za-z]\w*\b")
 
 
 def inputs(report: str, response: str, pinned: str | None = None, root: Path = REPO) -> list[str]:
@@ -210,6 +220,7 @@ def inputs(report: str, response: str, pinned: str | None = None, root: Path = R
         found.add(str(study / str(c.get("pointer", "")).partition("#")[0]))
     prefix = str(pinned).rstrip("/") + "/" if pinned else None
     for tok in PATHLIKE.findall(response):
+        tok = tok.rstrip(".")                                    # "see analysis/table.csv."
         if prefix and tok.startswith(prefix):
             tok = tok[len(prefix):]
         tok = tok.lstrip("./")
@@ -273,6 +284,8 @@ def comment(report: str, response: str, record: str, run_url: str | None = None)
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", help="the checkout holding the reports (default: this script's repository); "
+                                   "the Action runs these helpers from main against the PR's checkout")
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("targets"); t.add_argument("--base", required=True)
     r = sub.add_parser("rounds"); r.add_argument("--base", required=True); r.add_argument("--report", required=True)
@@ -290,23 +303,24 @@ def main(argv: list[str] | None = None) -> int:
         c.add_argument(k, required=True)
     c.add_argument("--run-url")
     a = ap.parse_args(argv)
+    root = Path(a.root).resolve() if a.root else REPO
     if a.cmd == "targets":
-        found = targets(a.base, REPO)
+        found = targets(a.base, root)
         if found:
             print("\n".join(found))
     elif a.cmd == "rounds":
-        n = rounds(a.base, a.report)
+        n = rounds(a.base, a.report, root)
         print(n)
         return 1 if n >= MAX_ROUNDS else 0
     elif a.cmd == "prepare":
-        prepare(a.base, a.report, Path(a.out), a.rubric, a.rubric_version)
+        prepare(a.base, a.report, Path(a.out), a.rubric, a.rubric_version, root)
     elif a.cmd == "validate":
-        problems = validate(a.report, Path(a.response).read_text())
+        problems = validate(a.report, Path(a.response).read_text(), root)
         for msg in problems:
             print(f"::error::{a.report}: {msg}")
         return 1 if problems else 0
     elif a.cmd == "inputs":
-        Path(a.out).write_text("\n".join(inputs(a.report, Path(a.response).read_text(), a.pinned)) + "\n")
+        Path(a.out).write_text("\n".join(inputs(a.report, Path(a.response).read_text(), a.pinned, root)) + "\n")
     elif a.cmd == "comment":
         print(comment(a.report, Path(a.response).read_text(), a.record, a.run_url), end="")
     return 0
