@@ -1,5 +1,12 @@
 # Changelog — 17-gru-crossfit-predictability
 
+## 2026-12-04
+
+- r1 relabelled to the repository's new report labels (studies#171, #172; Han's decision): claim ids
+  F1–F4 → Claim1–Claim4, result headings `### Claim k`, prose cites "Claim k"; supplementary sections
+  `### Supp. k`; figures keep their own captions (Fig. 1–5, Fig. S1–S3, Table S4). The methods block
+  now cites "Supp. 2". No claim's wording or number changed. Claims check run 6 re-checks the text.
+
 ## 2026-11-18
 
 - Claims check run 5 on the live r1, under rubric claims-check/3 (C0 producer traces, a severity per
