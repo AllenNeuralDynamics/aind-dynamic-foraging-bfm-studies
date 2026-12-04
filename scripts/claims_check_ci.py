@@ -198,6 +198,12 @@ def validate(report: str, response: str, root: Path = REPO) -> list[str]:
     for t in resp.get("producer_traces") or []:
         if isinstance(t, dict) and str(t.get("matches")).lower() != "true" and t.get("severity") is None:
             problems.append(f"claim {t.get('claim')}: C0 trace matches={t.get('matches')} without a severity")
+    for key, val in resp.items():                                # finding-only lists: every entry is a finding
+        if key in ("claims", "producer_traces") or not isinstance(val, list):
+            continue
+        for e in val:
+            if isinstance(e, dict) and e.get("severity") not in SEVERITIES:
+                problems.append(f"{key} entry (item {e.get('item')!r}) without a known severity")
     for e in entries(resp):
         if e.get("severity") not in (*SEVERITIES, None):
             problems.append(f"unknown severity {e.get('severity')!r}")
@@ -219,14 +225,18 @@ def inputs(report: str, response: str, pinned: str | None = None, root: Path = R
     for c in frontmatter((root / report).read_text()).get("claims") or []:
         found.add(str(study / str(c.get("pointer", "")).partition("#")[0]))
     prefix = str(pinned).rstrip("/") + "/" if pinned else None
+    top = root.resolve()
     for tok in PATHLIKE.findall(response):
         tok = tok.rstrip(".")                                    # "see analysis/table.csv."
         if prefix and tok.startswith(prefix):
             tok = tok[len(prefix):]
-        tok = tok.lstrip("./")
-        for cand in (tok, str(study / tok), str(study / "analysis" / tok)):
-            if (root / cand).is_file():
-                found.add(cand)
+        tok = re.sub(r"^(?:\./)+", "", tok)                       # keep "../": it names another study
+        if tok.startswith("/"):
+            continue                                             # absolute, outside the pinned tree
+        for base in (top, top / study, top / study / "analysis"):
+            cand = (base / tok).resolve()
+            if cand.is_file() and top in cand.parents:
+                found.add(str(cand.relative_to(top)))
                 break
     return sorted(f for f in found if (root / f).is_file() and f != report)
 

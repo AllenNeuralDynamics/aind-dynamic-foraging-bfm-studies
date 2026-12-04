@@ -145,6 +145,23 @@ class InputsAndComment(Repo):
         self.assertIn(f"{STUDY}/Makefile", got)
         self.assertIn(f"{STUDY}/analysis/frozen.npz", got)
 
+    def test_finding_lists_need_a_severity(self):
+        bad = json.loads(RESPONSE.split("```json\n")[1].split("\n```")[0])
+        bad["unsourced_numbers"][0]["severity"] = None
+        del bad["stale_sentences"][0]["severity"]
+        got = ci.validate(REPORT, json.dumps(bad), self.root)
+        self.assertIn("unsourced_numbers entry (item 'C3') without a known severity", got)
+        self.assertIn("stale_sentences entry (item 'C4') without a known severity", got)
+
+    def test_inputs_keep_parent_directory_citations(self):
+        other = self.root / "studies/13-upstream/analysis/source.json"
+        other.parent.mkdir(parents=True)
+        other.write_text("{}")
+        got = ci.inputs(REPORT, '{"claims": []} cites ../13-upstream/analysis/source.json and /etc/passwd',
+                        root=self.root)
+        self.assertIn("studies/13-upstream/analysis/source.json", got)
+        self.assertFalse(any("passwd" in g for g in got))
+
     def test_json_pointer_keeps_empty_tokens(self):
         doc = {"a": {"": 1, "b": 2}, "": 3}
         self.assertEqual(ci.resolve(doc, ""), doc)
