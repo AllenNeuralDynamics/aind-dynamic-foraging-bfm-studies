@@ -6,6 +6,9 @@
   F1–F4 → Claim1–Claim4, result headings `### Claim k`, prose cites "Claim k"; supplementary sections
   `### Supp. k`; figures keep their own captions (Fig. 1–5, Fig. S1–S3, Table S4). The methods block
   now cites "Supp. 2". No claim's wording or number changed. Claims check run 6 re-checks the text.
+- Claims check run 6 (claims-check/3, on d056c6c): 4 claims supported; 0 High, 1 Medium (fold SEM treats
+  folds as independent; deferred to the first author, #163), 5 Low closed as won't-fix
+  (`analysis/provenance/claims_check_r1_2026-12-04.md`).
 
 ## 2026-11-18
 
