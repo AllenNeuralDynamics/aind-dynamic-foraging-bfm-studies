@@ -1,0 +1,199 @@
+name: Claims check
+
+# Runs the claims check (dispatcher posthoc-reporting skill, claims-check rubric) on a report PR
+# when someone adds the `claims-check` label, or by hand (Run workflow, with the PR number).
+# studies#167. Each run costs ~180k tokens, so it never runs on a push.
+#
+# For each version-2 report this PR touches whose claims-check record is missing or stale:
+#   1. at most 3 records per report per PR (scripts/claims_check_ci.py rounds);
+#   2. prepare: a git-free copy of the PR head (git archive) and a brief that embeds the starting
+#      points (the diff against the last live version, the claim values at both commits);
+#   3. review: a fresh reviewer (Claude Code, dontAsk) whose Read/Glob/Grep are limited to its
+#      own folder and whose only write is its response file; no Bash, web or subagents. This step
+#      holds the API key and nothing else: the checkout keeps no credentials and the push token
+#      is minted only after the review;
+#   4. record: the response must be a complete review (validate), then studies/util/claims_check.py
+#      writes the record, which is pushed to the PR branch with the bfm-atlas-redeploy app token so
+#      CI runs on it (a GITHUB_TOKEN push would not);
+#   5. a PR comment carries the scorecard (C0-C9, 🟢/🟡/🔴) and each finding with Copilot's badge.
+# The author then answers every finding in the record's Responses section, fixes High and
+# Medium findings, and adds the label again for one re-run.
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number"
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: claims-check-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: false
+
+env:
+  RUBRIC_PATH: aind-behavior-foundation-model-skills/skills/posthoc-reporting/references/claims-check-rubric.md
+  DISPATCHER: AllenNeuralDynamics/aind-dynamic-foraging-bfm-dispatcher
+  MODEL: claude-opus-5-5
+
+jobs:
+  claims-check:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'claims-check' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Find the pull request; take the label off (adding it again means "run again")
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json headRefName,baseRefName,isCrossRepository \
+            --jq '"head=\(.headRefName)\nbase=\(.baseRefName)\ncross=\(.isCrossRepository)"' >> "$GITHUB_OUTPUT"
+          echo "number=$PR" >> "$GITHUB_OUTPUT"
+          gh pr edit "$PR" -R "$GITHUB_REPOSITORY" --remove-label claims-check || true
+
+      - name: Refuse a pull request from a fork (no secrets there)
+        if: steps.pr.outputs.cross == 'true'
+        run: |
+          echo "::error::claims check runs only on pull requests from branches of this repository"
+          exit 1
+
+      # Two checkouts: the PR branch (the reports and the record go here) and main (the helpers,
+      # so a PR branched before this Action existed can still be checked). Neither keeps a token.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.head }}
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: tools
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install "PyYAML>=6,<7" "jsonschema>=4.18,<5"
+          npm install -g @anthropic-ai/claude-code
+
+      - name: Reports that need a run
+        id: targets
+        run: |
+          python tools/scripts/claims_check_ci.py --root pr targets --base "origin/${{ steps.pr.outputs.base }}" > "$RUNNER_TEMP/targets.txt"
+          cat "$RUNNER_TEMP/targets.txt"
+          if [ -s "$RUNNER_TEMP/targets.txt" ]; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No version-2 report in this PR has a missing or stale claims-check record; nothing to run." >> "$GITHUB_STEP_SUMMARY"
+            echo "any=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch the rubric at a pinned dispatcher commit
+        if: steps.targets.outputs.any == 'true'
+        id: rubric
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$DISPATCHER/commits?path=$RUBRIC_PATH&sha=main&per_page=1" --jq '.[0].sha')
+          curl -fsSL "https://raw.githubusercontent.com/$DISPATCHER/$sha/$RUBRIC_PATH" -o "$RUNNER_TEMP/rubric.md"
+          version=$(grep -m1 -oE 'claims-check/[0-9]+' "$RUNNER_TEMP/rubric.md")
+          echo "version=$version @ $sha" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare (round limit, pinned tree, brief)
+        if: steps.targets.outputs.any == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: origin/${{ steps.pr.outputs.base }}
+          PR: ${{ steps.pr.outputs.number }}
+          RUBRIC_VERSION: ${{ steps.rubric.outputs.version }}
+        run: |
+          set -euo pipefail
+          k=0
+          : > "$RUNNER_TEMP/jobs.txt"
+          while read -r report; do
+            k=$((k + 1))
+            if ! n=$(python tools/scripts/claims_check_ci.py --root pr rounds --base "$BASE" --report "$report"); then
+              gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body "Claims check: \`$report\` already has $n records in this PR (limit 3). Not run; the first author decides how to proceed."
+              continue
+            fi
+            out="$RUNNER_TEMP/cc$k"
+            mkdir -p "$out" && cp "$RUNNER_TEMP/rubric.md" "$out/rubric.md"
+            python tools/scripts/claims_check_ci.py --root pr prepare --base "$BASE" --report "$report" --out "$out" \
+              --rubric "$out/rubric.md" --rubric-version "$RUBRIC_VERSION"
+            echo "$out $report" >> "$RUNNER_TEMP/jobs.txt"
+          done < "$RUNNER_TEMP/targets.txt"
+
+      - name: Review (API key only; files limited to the reviewer's folder)
+        if: steps.targets.outputs.any == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set -euo pipefail
+          while read -r out report; do
+            (cd "$out" && claude -p "$(cat "$out/brief.txt")" --model "$MODEL" --effort high \
+               --permission-mode dontAsk \
+               --allowedTools "Read(/$out/**)" "Glob(/$out/**)" "Grep(/$out/**)" "Edit(/$out/response.md)" \
+               --disallowedTools Bash WebFetch WebSearch Task < /dev/null) | tee "$out/reply.txt"
+          done < "$RUNNER_TEMP/jobs.txt"
+
+      - name: Mint a token that can push the record (bfm-atlas-redeploy app)
+        if: steps.targets.outputs.any == 'true'
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.ATLAS_APP_ID }}
+          private-key: ${{ secrets.ATLAS_APP_KEY }}
+          owner: AllenNeuralDynamics
+          repositories: aind-dynamic-foraging-bfm-studies
+
+      - name: Record, push and post the scorecard
+        if: steps.targets.outputs.any == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD: ${{ steps.pr.outputs.head }}
+          RUBRIC_VERSION: ${{ steps.rubric.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          git -C pr config user.name "bfm-claims-check[bot]"
+          git -C pr config user.email "claims-check@users.noreply.github.com"
+          : > "$RUNNER_TEMP/done.txt"
+          while read -r out report; do
+            test -s "$out/response.md" || { echo "::error::the reviewer wrote no response for $report"; exit 1; }
+            python tools/scripts/claims_check_ci.py --root pr validate --report "$report" --response "$out/response.md"
+            python tools/scripts/claims_check_ci.py --root pr inputs --report "$report" --response "$out/response.md" \
+              --pinned "$out/pinned" --out "$out/inputs.txt"
+            printf 'Not answered yet. The author answers each finding here: Fixed, Deferred or Won'"'"'t fix, with a reason.\n' > "$out/answers.md"
+            record=$(python tools/studies/util/claims_check.py --root pr --report "$report" --inputs "$out/inputs.txt" \
+              --rubric-version "$RUBRIC_VERSION" --model "$MODEL, effort high" \
+              --prompt "$out/brief.txt" --response "$out/response.md" --responses "$out/answers.md")
+            record=${record#"$PWD/pr/"}
+            git -C pr add "$record"
+            git -C pr commit -q -m "docs(claims-check): record for ${report#studies/} (Claims check Action)" \
+              -m "Rubric $RUBRIC_VERSION, model $MODEL. Run: $RUN_URL"
+            python tools/scripts/claims_check_ci.py --root pr comment --report "$report" --response "$out/response.md" \
+              --record "$record" --run-url "$RUN_URL" > "$out/comment.md"
+            echo "$out" >> "$RUNNER_TEMP/done.txt"
+          done < "$RUNNER_TEMP/jobs.txt"
+          if [ -s "$RUNNER_TEMP/done.txt" ]; then
+            git -C pr push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${HEAD}"
+            while read -r out; do
+              gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file "$out/comment.md"
+              cat "$out/comment.md" >> "$GITHUB_STEP_SUMMARY"
+            done < "$RUNNER_TEMP/done.txt"
+          fi
