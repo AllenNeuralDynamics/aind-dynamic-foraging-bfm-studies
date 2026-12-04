@@ -81,6 +81,18 @@ class TargetsAndRounds(Repo):
         self.commit()
         self.assertEqual(ci.targets("main", self.root), [REPORT])        # record went stale
 
+    def test_no_targets_prints_nothing(self):
+        import contextlib, io
+        buf = io.StringIO()
+        old = ci.REPO
+        try:
+            ci.REPO = self.root
+            with contextlib.redirect_stdout(buf):
+                ci.main(["targets", "--base", "main"])
+        finally:
+            ci.REPO = old
+        self.assertEqual(buf.getvalue(), "")
+
     def test_rounds_count_records_this_pr_added(self):
         self.assertEqual(ci.rounds("main", REPORT, self.root), 0)
         self.record(); self.record()
@@ -94,16 +106,35 @@ class Prepare(Repo):
         ci.prepare("main", REPORT, out, "/r.md", "claims-check/3 @ x", self.root)
         self.assertTrue((out / "pinned" / REPORT).is_file())
         self.assertFalse((out / "pinned" / ".git").exists())
-        self.assertIn("no live version", (out / "diff_vs_last_live.patch").read_text())
-        values = json.loads((out / "claim_values.json").read_text())
-        self.assertEqual([v["value"] for v in values], [0.7])
-        self.assertIn(str(out / "response.md"), (out / "brief.txt").read_text())
+        brief = (out / "brief.txt").read_text()
+        self.assertIn("no live version", brief)                          # starting points are in the brief,
+        self.assertIn('"value": 0.7', brief)                             # so the record's prompt keeps them
+        self.assertIn(str(out / "response.md"), brief)
+        self.assertFalse((out / "claim_values.json").exists())
 
 
 class InputsAndComment(Repo):
     def test_inputs_are_claim_json_and_cited_files_only(self):
-        got = ci.inputs(REPORT, RESPONSE, self.root)
+        got = ci.inputs(REPORT, RESPONSE, root=self.root)
         self.assertEqual(got, [f"{STUDY}/analysis/fit.json", f"{STUDY}/analysis/produce.py"])
+
+    def test_inputs_take_absolute_pinned_paths_and_the_summary(self):
+        (self.root / STUDY / "analysis/fig.svg").write_text("<svg/>")
+        (self.root / STUDY / "analysis/table.csv").write_text("a\n")
+        resp = ('{"claims": [{"id": "F1", "evidence_pointer": "/tmp/cc1/pinned/' + STUDY + '/analysis/fig.svg"}]}'
+                "\n\nSummary: see analysis/table.csv.\n")
+        got = ci.inputs(REPORT, resp, pinned="/tmp/cc1/pinned", root=self.root)
+        self.assertEqual(got, [f"{STUDY}/analysis/fig.svg", f"{STUDY}/analysis/fit.json", f"{STUDY}/analysis/table.csv"])
+
+    def test_validate_wants_a_complete_review(self):
+        self.assertEqual(ci.validate(REPORT, RESPONSE, self.root), [])
+        self.assertEqual(ci.validate(REPORT, "Error: rate limited", self.root), ["no JSON object in the response"])
+        partial = json.dumps({"claims": [], "producer_traces": []})
+        self.assertEqual(ci.validate(REPORT, partial, self.root),
+                         ["claim F1 has no C1 verdict", "claim F1 has no C0 producer trace"])
+        bad = json.loads(RESPONSE.split("```json\n")[1].split("\n```")[0])
+        bad["stale_sentences"][0]["severity"] = "Critical"
+        self.assertIn("unknown severity 'Critical'", ci.validate(REPORT, json.dumps(bad), self.root))
 
     def test_scorecard_lights_and_badges(self):
         md = ci.comment(REPORT, RESPONSE, "rec.md")
